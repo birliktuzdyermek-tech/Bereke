@@ -598,6 +598,48 @@ def cancellation_json(item):
             "createdAt": item.created_at.isoformat(), "updatedAt": item.updated_at.isoformat()}
 
 
+MAX_IMPORT_ROWS = 500
+
+
+def import_transactions(user, rows, now):
+    """Bulk add rows read from the user's own CSV file. Every row is checked like a manually entered operation;
+    exact repeats (same date, seller, amount and type) are skipped so that importing a file twice adds nothing."""
+    if not isinstance(rows, list) or not rows:
+        return fail("Импорт үшін жол табылмады")
+    if len(rows) > MAX_IMPORT_ROWS:
+        return fail(f"Бір реттен {MAX_IMPORT_ROWS} жолдан артық импорттауға болмайды")
+    clean_rows, invalid = [], 0
+    for row in rows:
+        if not isinstance(row, dict):
+            invalid += 1
+            continue
+        merchant, tx_type = clean(row.get("merchant")), row.get("type")
+        amount, tx_date = as_amount(row.get("amount")), as_date(row.get("txDate"))
+        if not merchant or not amount or not tx_date or tx_type not in ("income", "expense"):
+            invalid += 1
+            continue
+        category = clean(row.get("category"), 40)
+        if not category_matches_type(category, tx_type):
+            category = "Басқа"
+        clean_rows.append((tx_date, merchant, amount, tx_type, category))
+    if not clean_rows:
+        return JsonResponse({"imported": 0, "duplicates": 0, "invalid": invalid}, status=200)
+    first, last = min(r[0] for r in clean_rows), max(r[0] for r in clean_rows)
+    seen = {(item.tx_date, item.merchant.lower(), item.amount, item.type)
+            for item in Transaction.objects.filter(user=user, tx_date__gte=first, tx_date__lte=last)}
+    fresh, duplicates = [], 0
+    for tx_date, merchant, amount, tx_type, category in clean_rows:
+        key = (tx_date, merchant.lower(), amount, tx_type)
+        if key in seen:
+            duplicates += 1
+            continue
+        seen.add(key)
+        fresh.append(Transaction(user=user, merchant=merchant, category=category, amount=amount, type=tx_type, tx_date=tx_date, created_at=now))
+    with transaction.atomic():
+        Transaction.objects.bulk_create(fresh)
+    return JsonResponse({"imported": len(fresh), "duplicates": duplicates, "invalid": invalid}, status=201 if fresh else 200)
+
+
 @ensure_csrf_cookie
 def finance_view(request):
     user = current_user(request)
@@ -716,6 +758,8 @@ def finance_view(request):
         item = Subscription.objects.create(user=user, merchant=merchant, monthly_amount=amount,
                                            next_payment=payment, status="active", created_at=now)
         return JsonResponse({"item": sub_json(item)}, status=201)
+    if kind == "import_transactions":
+        return import_transactions(user, body.get("rows"), now)
     if kind in ("ignore_subscription", "unignore_subscription"):
         key = clean(body.get("key"), 80).lower()
         if not key:

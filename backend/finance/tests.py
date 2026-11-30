@@ -879,3 +879,50 @@ class SecurityScenarioTests(TestCase):
         self.assertTrue(self.user.password_hash.startswith(("pbkdf2_", "argon2", "bcrypt")))
         self.assertNotIn("password", json.dumps(self.client.get("/api/auth").json()).lower())
         self.assertNotIn("hash", json.dumps(self.client.get("/api/finance").json()).lower())
+
+
+class ImportTransactionsTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client, self.user = login_client("import@example.com", "+77001230061")
+        self.other, self.other_user = login_client("import2@example.com", "+77001230062")
+
+    def run_import(self, client, rows):
+        return client.post("/api/finance", data=json.dumps({"kind": "import_transactions", "rows": rows}), content_type="application/json")
+
+    def row(self, **changes):
+        base = {"txDate": "2026-11-10", "merchant": "Magnum", "amount": 12500, "type": "expense", "category": "Азық-түлік"}
+        base.update(changes)
+        return base
+
+    def test_valid_rows_are_added_to_the_current_user_only(self):
+        response = self.run_import(self.client, [self.row(), self.row(merchant="Жалақы", type="income", category="Жалақы", amount=450000)])
+        self.assertEqual((response.status_code, response.json()), (201, {"imported": 2, "duplicates": 0, "invalid": 0}))
+        self.assertEqual(Transaction.objects.filter(user=self.user).count(), 2)
+        self.assertEqual(Transaction.objects.filter(user=self.other_user).count(), 0)
+
+    def test_importing_the_same_file_twice_adds_nothing(self):
+        rows = [self.row(), self.row(txDate="2026-11-11")]
+        self.assertEqual(self.run_import(self.client, rows).json()["imported"], 2)
+        again = self.run_import(self.client, rows)
+        self.assertEqual((again.status_code, again.json()), (200, {"imported": 0, "duplicates": 2, "invalid": 0}))
+        self.assertEqual(Transaction.objects.filter(user=self.user).count(), 2)
+        self.assertEqual(self.run_import(self.client, [self.row(), self.row()]).json()["duplicates"], 2)  # repeats inside one file too
+
+    def test_bad_rows_are_counted_and_do_not_stop_the_good_ones(self):
+        rows = [self.row(), self.row(amount=0), self.row(amount="abc"), self.row(txDate="2026-02-30"), self.row(merchant="  "),
+                self.row(type="transfer"), "text", self.row(merchant="Такси", txDate="2026-11-12")]
+        data = self.run_import(self.client, rows).json()
+        self.assertEqual((data["imported"], data["invalid"]), (2, 6))
+
+    def test_category_must_match_the_type_otherwise_it_becomes_other(self):
+        self.run_import(self.client, [self.row(type="income", category="Көлік", merchant="Gift"), self.row(category="Жалақы", merchant="Shop")])
+        self.assertEqual(sorted(Transaction.objects.filter(user=self.user).values_list("category", flat=True)), ["Басқа", "Басқа"])
+
+    def test_limits_and_access(self):
+        self.assertEqual(self.run_import(self.client, []).status_code, 400)
+        self.assertEqual(self.run_import(self.client, "x").status_code, 400)
+        too_many = [self.row(merchant=f"Shop {i}") for i in range(501)]
+        self.assertEqual(self.run_import(self.client, too_many).status_code, 400)
+        self.assertEqual(Transaction.objects.count(), 0)
+        self.assertEqual(self.run_import(Client(), [self.row()]).status_code, 401)

@@ -155,3 +155,8 @@ html[data-theme="dark"] .locked-wrap input{background:#1c2c31!important;color:#9
 .card-pick.on{box-shadow:0 0 0 3px rgba(30,107,74,.14)}
 html[data-theme="dark"] .card-pick.on{box-shadow:0 0 0 3px rgba(111,203,152,.2)}
 .bank-card .bc-meta .brand-logo__name{display:none}.bank-card .bc-meta .brand-logo__symbol{width:1.9em;height:1.9em}.bank-card .bc-bank{flex:1;min-width:0}.bank-card .bc-number{letter-spacing:.09em}
+
+/* CSV import */
+.file-pick{display:flex;align-items:center;gap:10px;border:1.5px dashed #BFC9C2;border-radius:12px;padding:14px 16px;color:#1E6B4A;font-weight:700;font-size:.86rem;cursor:pointer;position:relative}.file-pick:hover,.file-pick:focus-within{border-color:#1E6B4A;background:#F4F8F5}.file-pick input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.import-summary{margin:0;font-size:.84rem}.import-preview{max-height:230px;overflow:auto;border:1px solid #E3E6E0;border-radius:10px}.import-preview table{min-width:420px}.import-skipped{font-size:.78rem;color:#5E6862}.import-skipped ul{margin:6px 0 0;padding-left:18px}.import-open{align-self:end;height:40px}
+html[data-theme="dark"] .file-pick{border-color:#426164;color:#6FCB98}html[data-theme="dark"] .file-pick:hover{background:#23373b}html[data-theme="dark"] .import-preview{border-color:#355055}
