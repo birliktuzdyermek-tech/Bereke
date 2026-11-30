@@ -1,0 +1,28 @@
+name: Payment reminders
+
+# Once a day (09:00 Almaty) asks the API to e-mail reminders for subscriptions due tomorrow.
+# Needs the repository secret REMINDER_TOKEN, the same value as the REMINDER_TOKEN environment variable of bereke-api on Render.
+# Without the secret this job does nothing.
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      REMINDER_TOKEN: ${{ secrets.REMINDER_TOKEN }}
+      API_URL: ${{ vars.API_URL || 'https://bereke-api.onrender.com' }}
+    steps:
+      - name: Send reminders
+        run: |
+          if [ -z "$REMINDER_TOKEN" ]; then echo "REMINDER_TOKEN is not set, nothing to do."; exit 0; fi
+          # the free server may be asleep: allow it up to about two minutes to wake up
+          curl --fail-with-body --silent --show-error --max-time 100 \
+            --retry 5 --retry-delay 20 --retry-all-errors \
+            -X POST -H "X-Reminder-Token: $REMINDER_TOKEN" "$API_URL/api/internal/reminders"
