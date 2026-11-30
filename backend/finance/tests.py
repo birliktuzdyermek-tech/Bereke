@@ -14,7 +14,7 @@ from django.test.utils import override_settings
 from django.utils import timezone
 
 from .insights import build_insights
-from .models import Account, Budget, Card, CancellationRequest, EmailChallenge, IgnoredSubscription, Insight, Subscription, Transaction
+from .models import Account, Budget, Card, CancellationRequest, EmailChallenge, Goal, IgnoredSubscription, Insight, Subscription, Transaction, Category
 
 
 def confirm_last_code(client, challenge_id):
@@ -1002,3 +1002,197 @@ class AdminPathTests(TestCase):
 
     def test_default_admin_still_works(self):
         self.assertEqual(self.client.get("/admin/login/").status_code, 200)
+
+
+class GoalTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client, self.user = login_client("goal@example.com", "+77001230081")
+        self.other, self.other_user = login_client("goal2@example.com", "+77001230082")
+
+    def send(self, client, method, body):
+        return getattr(client, method)("/api/finance", data=json.dumps(body), content_type="application/json")
+
+    def make(self, **changes):
+        body = {"kind": "goal", "name": "Ноутбук", "targetAmount": 400000, "deadline": "2027-06-01"}
+        body.update(changes)
+        return self.send(self.client, "post", body)
+
+    def test_goal_is_created_listed_and_isolated(self):
+        response = self.make()
+        self.assertEqual((response.status_code, response.json()["item"]["savedAmount"]), (201, 0))
+        self.assertEqual([g["name"] for g in self.client.get("/api/finance").json()["goals"]], ["Ноутбук"])
+        self.assertEqual(self.other.get("/api/finance").json()["goals"], [])
+        self.assertEqual(self.make(deadline=None).status_code, 201)
+        for bad in ({"name": " "}, {"targetAmount": 0}, {"targetAmount": "x"}, {"deadline": "2027-02-30"}):
+            self.assertEqual(self.make(**bad).status_code, 400, bad)
+
+    def test_deposits_add_up_and_stop_at_the_target(self):
+        goal_id = self.make(targetAmount=1000).json()["item"]["id"]
+        deposit = lambda amount, client=None: self.send(client or self.client, "patch", {"kind": "goal", "id": goal_id, "deposit": amount})
+        self.assertEqual(deposit(300).json()["item"]["savedAmount"], 300)
+        self.assertEqual(deposit(900).json()["item"]["savedAmount"], 1000)  # capped, never above the target
+        self.assertEqual(deposit(0).status_code, 400)
+        self.assertEqual(deposit(-5).status_code, 400)
+        self.assertEqual(deposit(10, self.other).status_code, 404)
+        self.assertEqual(Goal.objects.get(id=goal_id).saved_amount, 1000)
+
+    def test_edit_and_delete_belong_to_the_owner(self):
+        goal_id = self.make().json()["item"]["id"]
+        edit = {"kind": "goal", "id": goal_id, "name": "Жаңа ноутбук", "targetAmount": 500000, "deadline": None}
+        self.assertEqual(self.send(self.other, "patch", edit).status_code, 404)
+        self.assertEqual(self.send(self.client, "patch", edit).json()["item"]["targetAmount"], 500000)
+        self.assertEqual(self.other.delete(f"/api/finance?kind=goal&id={goal_id}").status_code, 404)
+        self.assertEqual(self.client.delete(f"/api/finance?kind=goal&id={goal_id}").status_code, 200)
+        self.assertFalse(Goal.objects.filter(id=goal_id).exists())
+
+    def test_lowering_the_target_trims_the_saved_amount(self):
+        goal_id = self.make(targetAmount=1000).json()["item"]["id"]
+        self.send(self.client, "patch", {"kind": "goal", "id": goal_id, "deposit": 800})
+        edited = self.send(self.client, "patch", {"kind": "goal", "id": goal_id, "name": "X", "targetAmount": 500, "deadline": None})
+        self.assertEqual(edited.json()["item"]["savedAmount"], 500)
+
+
+class CustomCategoryTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client, self.user = login_client("cat@example.com", "+77001230091")
+        self.other, self.other_user = login_client("cat2@example.com", "+77001230092")
+
+    def send(self, client, method, body):
+        return getattr(client, method)("/api/finance", data=json.dumps(body), content_type="application/json")
+
+    def tx(self, **changes):
+        body = {"kind": "transaction", "merchant": "Test", "category": "Хобби", "amount": 1000, "type": "expense", "txDate": timezone.localdate().isoformat(), "cardId": None}
+        body.update(changes)
+        return body
+
+    def test_own_category_can_be_used_only_by_its_owner_and_type(self):
+        self.assertEqual(self.send(self.client, "post", self.tx()).status_code, 400)  # not created yet
+        created = self.send(self.client, "post", {"kind": "category", "name": "Хобби", "type": "expense"})
+        self.assertEqual((created.status_code, created.json()["item"]["name"]), (201, "Хобби"))
+        self.assertEqual(self.send(self.client, "post", self.tx()).status_code, 201)
+        self.assertEqual(self.send(self.client, "post", self.tx(type="income")).status_code, 400)  # an expense category
+        self.assertEqual(self.send(self.other, "post", self.tx()).status_code, 400)  # someone else's category
+        self.assertEqual([c["name"] for c in self.client.get("/api/finance").json()["categories"]], ["Хобби"])
+        self.assertEqual(self.other.get("/api/finance").json()["categories"], [])
+
+    def test_names_are_validated_and_not_duplicated(self):
+        post = lambda name, kind="expense": self.send(self.client, "post", {"kind": "category", "name": name, "type": kind}).status_code
+        self.assertEqual(post("а"), 400)
+        self.assertEqual(post("x" * 31), 400)
+        self.assertEqual(post("Көлік"), 400)    # built in
+        self.assertEqual(post("көлік"), 400)    # case-insensitive
+        self.assertEqual(post("Хобби", "transfer"), 400)
+        self.assertEqual(post("Хобби"), 201)
+        self.assertEqual(post("хобби"), 400)
+        self.assertEqual(post("Хобби", "income"), 201)  # the same word is allowed for the other type
+
+    def test_limit_and_deleting_a_category_keeps_old_operations_editable(self):
+        for i in range(20):
+            self.assertEqual(self.send(self.client, "post", {"kind": "category", "name": f"Санат {i}", "type": "expense"}).status_code, 201)
+        self.assertEqual(self.send(self.client, "post", {"kind": "category", "name": "Артық", "type": "expense"}).status_code, 400)
+        category = Category.objects.get(user=self.user, name="Санат 0")
+        item = self.send(self.client, "post", self.tx(category="Санат 0")).json()["item"]
+        self.assertEqual(self.other.delete(f"/api/finance?kind=category&id={category.id}").status_code, 404)
+        self.assertEqual(self.client.delete(f"/api/finance?kind=category&id={category.id}").status_code, 200)
+        edit = self.tx(id=item["id"], category="Санат 0", amount=2000)
+        self.assertEqual(self.send(self.client, "patch", edit).status_code, 200)  # unchanged category stays valid
+        self.assertEqual(self.send(self.client, "post", self.tx(category="Санат 0")).status_code, 400)  # but no new ones with it
+
+
+class PaginationTests(TestCase):
+    def test_total_and_next_pages(self):
+        cache.clear()
+        client, user = login_client("page@example.com", "+77001230101")
+        today = timezone.localdate()
+        Transaction.objects.bulk_create([Transaction(user=user, merchant=f"Shop {i}", category="Басқа", amount=100 + i, type="expense",
+                                                     tx_date=today, created_at=timezone.now()) for i in range(520)])
+        first = client.get("/api/finance").json()
+        self.assertEqual((len(first["transactions"]), first["transactionTotal"]), (500, 520))
+        more = client.get("/api/finance?transactionsOffset=500").json()
+        self.assertEqual((len(more["transactions"]), more["transactionTotal"]), (20, 520))
+        ids = {t["id"] for t in first["transactions"]} | {t["id"] for t in more["transactions"]}
+        self.assertEqual(len(ids), 520)
+        self.assertEqual(client.get("/api/finance?transactionsOffset=abc").status_code, 400)
+        self.assertEqual(client.get("/api/finance?transactionsOffset=9999").json()["transactions"], [])
+        self.assertEqual(Client().get("/api/finance?transactionsOffset=0").status_code, 401)
+
+
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class ReminderTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client, self.user = login_client("remind@example.com", "+77001230111")
+        self.today = date(2026, 12, 10)
+        self.sub = Subscription.objects.create(user=self.user, merchant="Netflix", monthly_amount=3990, next_payment=date(2026, 12, 11),
+                                               status="active", created_at=timezone.now())
+        mail.outbox = []
+
+    def enable(self, verified=True, on=True):
+        self.user.email_verified_at = timezone.now() if verified else None
+        self.user.payment_reminders = on
+        self.user.save()
+
+    def test_opt_in_verified_and_due_tomorrow_are_all_required(self):
+        from finance.reminders import send_payment_reminders
+        self.assertEqual(send_payment_reminders(self.today), 0)  # not opted in
+        self.enable(verified=False)
+        self.assertEqual(send_payment_reminders(self.today), 0)  # e-mail not verified
+        self.enable()
+        self.assertEqual(send_payment_reminders(self.today - timedelta(days=1)), 0)  # due in two days
+        self.assertEqual(send_payment_reminders(self.today), 1)
+        self.assertEqual((len(mail.outbox), mail.outbox[0].to), (1, ["remind@example.com"]))
+        self.assertIn("Netflix", mail.outbox[0].subject)
+        self.assertIn("3 990 ₸", mail.outbox[0].body)
+        self.assertIn("Теңгерім төлемді тоқтатпайды", mail.outbox[0].body)
+
+    def test_the_same_payment_is_announced_once(self):
+        from finance.reminders import send_payment_reminders
+        self.enable()
+        self.assertEqual(send_payment_reminders(self.today), 1)
+        self.assertEqual(send_payment_reminders(self.today), 0)
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_cancelled_subscriptions_get_no_reminder_and_past_dates_roll_forward(self):
+        from finance.reminders import send_payment_reminders, upcoming_payment
+        self.enable()
+        self.sub.next_payment = date(2026, 9, 11)  # paid monthly since: the next one is 11 Dec
+        self.sub.save()
+        self.assertEqual(upcoming_payment(date(2026, 9, 11), self.today), date(2026, 12, 11))
+        self.assertEqual(upcoming_payment(date(2026, 1, 31), date(2026, 2, 20)), date(2026, 2, 28))
+        self.assertEqual(upcoming_payment(date(2026, 12, 11), self.today), date(2026, 12, 11))
+        self.assertEqual(send_payment_reminders(self.today), 1)
+        mail.outbox = []
+        self.sub.status = "cancelled"
+        self.sub.reminded_for = None
+        self.sub.save()
+        self.assertEqual(send_payment_reminders(self.today), 0)
+
+    def test_profile_toggle_needs_a_verified_email(self):
+        patch = lambda value: self.client.patch("/api/profile", data=json.dumps({"paymentReminders": value}), content_type="application/json")
+        self.user.email_verified_at = None
+        self.user.save()
+        self.assertEqual(patch(True).status_code, 400)  # nothing to send reminders to until the e-mail is confirmed
+        self.user.email_verified_at = timezone.now()
+        self.user.save()
+        self.assertEqual(patch(True).json()["user"]["paymentReminders"], True)
+        self.assertEqual(patch(False).json()["user"]["paymentReminders"], False)
+        self.assertEqual(patch("yes").status_code, 400)
+        name = self.client.patch("/api/profile", data=json.dumps({"name": "Жаңа Аты"}), content_type="application/json")
+        self.assertEqual(name.json()["user"]["name"], "Жаңа Аты")
+
+    @override_settings()
+    def test_endpoint_needs_the_secret_token(self):
+        import os
+        from unittest import mock
+        self.enable()
+        call = lambda token=None: Client().post("/api/internal/reminders", HTTP_X_REMINDER_TOKEN=token) if token else Client().post("/api/internal/reminders")
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("REMINDER_TOKEN", None)
+            self.assertEqual(call("anything").status_code, 403)  # switched off without a configured token
+        with mock.patch.dict(os.environ, {"REMINDER_TOKEN": "s3cret-token-value"}):
+            self.assertEqual(call().status_code, 403)
+            self.assertEqual(call("wrong").status_code, 403)
+            self.assertEqual(Client().get("/api/internal/reminders", HTTP_X_REMINDER_TOKEN="s3cret-token-value").status_code, 403)
+            self.assertEqual(call("s3cret-token-value").status_code, 200)

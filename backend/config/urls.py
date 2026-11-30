@@ -25,5 +25,6 @@ urlpatterns = [
     path("api/analytics", views.analytics_view),
     path("api/insights", views.insights_view),
     path("api/export", views.export_view),
+    path("api/internal/reminders", views.reminders_view),
     path("api/budgets", views.budgets_view),
 ]

@@ -187,3 +187,5 @@ html[data-theme="dark"] :focus-visible{outline-color:#6FCB98}
  .cards-list{order:0;display:flex;gap:10px;overflow-x:auto;max-width:none;padding-bottom:6px;scroll-snap-type:x proximity;flex:none;width:100%}
  .cards-list .card-pick{flex:0 0 210px;scroll-snap-align:start}
 }
+/* the card list must not widen the page on a phone */
+.cards-view,.cards-layout,.cards-list,.card-detail{min-width:0;max-width:100%}

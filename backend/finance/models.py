@@ -10,6 +10,7 @@ class Account(models.Model):
     email_verified_at = models.DateTimeField("Email расталған уақыты", null=True, blank=True)
     password_hash = models.CharField(max_length=255)
     created_at = models.DateTimeField("Тіркелген уақыты")
+    payment_reminders = models.BooleanField("Төлем туралы еске салу хаты", default=False)
 
     class Meta:
         db_table = "users"
@@ -89,6 +90,7 @@ class Subscription(models.Model):
     next_payment = models.DateField("Келесі төлем")
     status = models.CharField("Күйі", max_length=9)
     created_at = models.DateTimeField("Қосылған уақыты")
+    reminded_for = models.DateField("Еске салынған төлем күні", null=True, blank=True)
 
     class Meta:
         db_table = "subscriptions"
@@ -167,3 +169,38 @@ class IgnoredSubscription(models.Model):
 
     def __str__(self):
         return self.key
+
+
+class Goal(models.Model):
+    """A savings goal. Deposits are only a note of what the user has set aside; no money moves anywhere."""
+    user = models.ForeignKey(Account, db_column="user_id", on_delete=models.CASCADE, verbose_name="Қолданушы")
+    name = models.CharField("Атауы", max_length=60)
+    target_amount = models.PositiveIntegerField("Мақсатты сома, ₸")
+    saved_amount = models.PositiveIntegerField("Жиналған сома, ₸", default=0)
+    deadline = models.DateField("Мерзімі", null=True, blank=True)
+    created_at = models.DateTimeField("Жасалған уақыты")
+
+    class Meta:
+        db_table = "goals"
+        verbose_name = "мақсат"
+        verbose_name_plural = "Мақсаттар"
+
+    def __str__(self):
+        return self.name
+
+
+class Category(models.Model):
+    """A category the user added on top of the built-in lists."""
+    user = models.ForeignKey(Account, db_column="user_id", on_delete=models.CASCADE, verbose_name="Қолданушы")
+    name = models.CharField("Атауы", max_length=30)
+    type = models.CharField("Түрі", max_length=7)
+    created_at = models.DateTimeField("Қосылған уақыты")
+
+    class Meta:
+        db_table = "categories"
+        verbose_name = "жеке санат"
+        verbose_name_plural = "Жеке санаттар"
+        constraints = [models.UniqueConstraint(fields=["user", "name", "type"], name="unique_category_user_name_type")]
+
+    def __str__(self):
+        return f"{self.name} ({self.type})"
