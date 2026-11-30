@@ -11,6 +11,8 @@ erDiagram
     USERS ||--o{ CANCELLATION_REQUESTS : "иесі"
     USERS ||--o{ AI_INSIGHTS : "иесі"
     USERS ||--o{ IGNORED_SUBSCRIPTIONS : "иесі"
+    USERS ||--o{ GOALS : "иесі"
+    USERS ||--o{ CATEGORIES : "жеке санат"
     USERS ||--o{ SESSIONS : "кіру сессиясы"
     CARDS |o--o{ TRANSACTIONS : "карта міндетті емес"
     SUBSCRIPTIONS ||--o{ CANCELLATION_REQUESTS : "тоқтату сұрауы"
@@ -31,12 +33,14 @@ erDiagram
 | budgets | id, user_id, category, monthly_limit, updated_at | Санат бойынша айлық лимит; (user, category) бірегей |
 | cancellation_requests | id, user_id, subscription_id, status (requested/completed/withdrawn), created_at, updated_at | Жазылымды тоқтату туралы ішкі сұрау |
 | ai_insights | id, user_id, period_start, period_end, rule_code, message, basis, created_at | Ережелік ұсыныстар тарихы; (user, rule_code, кезең) бірегей |
+| goals | id, user_id, name, target_amount, saved_amount, deadline, created_at | Жинақ мақсаттары; қосу тек есепке алады |
+| categories | id, user_id, name, type, created_at | Қолданушының жеке санаттары; (user, name, type) бірегей |
 | ignored_subscriptions | id, user_id, key, created_at | «Ықтимал жазылымдар» тізімінде көрсетілмейтін сатушылар; (user, key) бірегей |
 
 ## Жоспардан айырмашылықтар (негізі мен салдары)
 
 - **users атауы.** Жоспардағы `users` кестесі бар; Django моделі `Account`. Жолдар `full_name` емес, `name` деп аталады.
-- **Бөлек `categories` кестесі жоқ.** Санат мәтін ретінде сақталады, бірақ түрі серверде тексеріледі: кіріске тек «Жалақы, Қосымша табыс, Сыйлық, Басқа», шығысқа тек «Азық-түлік, Көлік, Тамақтану, Тұрғын үй, Денсаулық, Ойын-сауық, Білім, Сауда, Басқа». Санат тізімін өзгерту код деңгейінде жасалады.
+- **Санат мәтін ретінде сақталады, бекітілген тізім кодта,** ал қолданушының жеке санаттары `categories` кестесінде. Түрі серверде тексеріледі: кіріске тек «Жалақы, Қосымша табыс, Сыйлық, Басқа», шығысқа тек «Азық-түлік, Көлік, Тамақтану, Тұрғын үй, Денсаулық, Ойын-сауық, Білім, Сауда, Басқа». Санат тізімін өзгерту код деңгейінде жасалады.
 - **Ақша бүтін теңгемен сақталады** (`amount` бүтін сан), `DECIMAL` емес: қолданба тиын есептемейді. Бөлшек сома қажет болса, өріс түрін `DecimalField` етіп ауыстыру керек.
 - **Жазылымдарда `card_id` және `billing_period` жоқ:** тек айлық төлем қарастырылады.
 - **Уақыт мәндері** `DATE` (күн) және `DATETIME` (құрылған уақыт) түрінде.

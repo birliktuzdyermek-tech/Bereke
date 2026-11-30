@@ -9,7 +9,8 @@ CREATE TABLE "users" (
   , "password_hash" varchar(255) NOT NULL
   , "created_at" datetime NOT NULL
   , "phone" varchar(16) NULL UNIQUE
-  , "email_verified_at" datetime NULL);
+  , "email_verified_at" datetime NULL
+  , "payment_reminders" bool NOT NULL);
 
 CREATE TABLE "email_challenges" (
   "id" char(32) NOT NULL PRIMARY KEY
@@ -61,7 +62,8 @@ CREATE TABLE "subscriptions" (
   , "next_payment" date NOT NULL
   , "status" varchar(9) NOT NULL
   , "created_at" datetime NOT NULL
-  , "user_id" varchar(255) NOT NULL REFERENCES "users" ("id") DEFERRABLE INITIALLY DEFERRED);
+  , "user_id" varchar(255) NOT NULL REFERENCES "users" ("id") DEFERRABLE INITIALLY DEFERRED
+  , "reminded_for" date NULL);
 CREATE INDEX "subscriptions_user_id_599297d4" ON "subscriptions" ("user_id");
 
 CREATE TABLE "budgets" (
@@ -72,6 +74,26 @@ CREATE TABLE "budgets" (
   , "user_id" varchar(255) NOT NULL REFERENCES "users" ("id") DEFERRABLE INITIALLY DEFERRED, CONSTRAINT "unique_budget_user_category" UNIQUE ("user_id"
   , "category"));
 CREATE INDEX "budgets_user_id_d4bb9f71" ON "budgets" ("user_id");
+
+CREATE TABLE "goals" (
+  "id" integer NOT NULL PRIMARY KEY AUTOINCREMENT
+  , "name" varchar(60) NOT NULL
+  , "target_amount" integer unsigned NOT NULL CHECK ("target_amount" >= 0)
+  , "saved_amount" integer unsigned NOT NULL CHECK ("saved_amount" >= 0)
+  , "deadline" date NULL
+  , "created_at" datetime NOT NULL
+  , "user_id" varchar(255) NOT NULL REFERENCES "users" ("id") DEFERRABLE INITIALLY DEFERRED);
+CREATE INDEX "goals_user_id_7678e2da" ON "goals" ("user_id");
+
+CREATE TABLE "categories" (
+  "id" integer NOT NULL PRIMARY KEY AUTOINCREMENT
+  , "name" varchar(30) NOT NULL
+  , "type" varchar(7) NOT NULL
+  , "created_at" datetime NOT NULL
+  , "user_id" varchar(255) NOT NULL REFERENCES "users" ("id") DEFERRABLE INITIALLY DEFERRED, CONSTRAINT "unique_category_user_name_type" UNIQUE ("user_id"
+  , "name"
+  , "type"));
+CREATE INDEX "categories_user_id_4315f8c7" ON "categories" ("user_id");
 
 CREATE TABLE "cancellation_requests" (
   "id" integer NOT NULL PRIMARY KEY AUTOINCREMENT

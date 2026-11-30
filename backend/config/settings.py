@@ -6,6 +6,8 @@ from django.core.exceptions import ImproperlyConfigured
 BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "local-development-only-change-in-production")
 DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
+from config.admin_path import admin_path  # noqa: E402
+ADMIN_PATH = admin_path(os.environ.get("DJANGO_ADMIN_PATH"))
 LOCAL_EMAIL_AUTH_BYPASS = DEBUG and os.environ.get("DJANGO_LOCAL_EMAIL_AUTH_BYPASS") == "1"
 if not DEBUG and not os.environ.get("DJANGO_SECRET_KEY"):
     raise ImproperlyConfigured("DJANGO_SECRET_KEY is required when DJANGO_DEBUG=0")

@@ -1,4 +1,5 @@
 import hashlib
+import os
 import ipaddress
 import hmac
 import json
@@ -22,11 +23,12 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q, Sum
 from django.db.models.functions import TruncMonth
 from django.http import JsonResponse
-from django.views.decorators.csrf import ensure_csrf_cookie
+from django.views.decorators.csrf import csrf_exempt, ensure_csrf_cookie
 from django.utils import timezone as django_timezone
 
 from .insights import build_insights
-from .models import Account, Budget, Card, CancellationRequest, EmailChallenge, IgnoredSubscription, Insight, LoginSession, Subscription, Transaction
+from .models import Account, Budget, Card, CancellationRequest, Category, EmailChallenge, Goal, IgnoredSubscription, Insight, LoginSession, Subscription, Transaction
+from .reminders import send_payment_reminders
 
 SESSION_COOKIE = "bereke_session"
 SESSION_AGE = 30 * 24 * 60 * 60
@@ -71,7 +73,7 @@ def client_ip(request):
 
 def public_user(user):
     return {"name": user.name, "email": user.email, "phone": user.phone,
-            "emailVerified": bool(user.email_verified_at), "provider": "local"}
+            "emailVerified": bool(user.email_verified_at), "provider": "local", "paymentReminders": user.payment_reminders}
 
 
 def rate_limited(namespace, value, limit, seconds):
@@ -395,18 +397,47 @@ def email_verification_view(request):
     return JsonResponse({"ok": True})
 
 
+def delete_account(request, user):
+    """Deletes the account and every record of it after the password is confirmed."""
+    body = body_of(request)
+    password = body.get("password") if body else None
+    if rate_limited("delete-account", user.id, 5, 15 * 60):
+        return fail("Тым көп әрекет. Біраздан кейін қайталаңыз.", 429)
+    if not isinstance(password, str) or not (check_password(password, user.password_hash) or check_legacy_password(password, user.password_hash)):
+        return fail("Құпиясөз қате", 403)
+    with transaction.atomic():
+        user.delete()  # transactions, cards, budgets, subscriptions, requests, tips and sessions go with it
+    response = JsonResponse({"ok": True})
+    response.delete_cookie(SESSION_COOKIE, path="/", samesite="Lax")
+    return response
+
+
 def profile_view(request):
-    if request.method != "PATCH":
+    if request.method not in ("PATCH", "DELETE"):
         return fail("Белгісіз әрекет", 405)
     user = current_user(request)
     if not user:
         return fail("Кіру қажет", 401)
+    if request.method == "DELETE":
+        return delete_account(request, user)
     body = body_of(request)
-    name = body.get("name") if body else None
-    if not isinstance(name, str) or not 2 <= len(name.strip()) <= 80:
-        return fail("Аты 2–80 таңбадан тұруы керек")
-    user.name = name.strip()
-    user.save(update_fields=["name"])
+    if not body:
+        return fail("Сұрау пішімі қате")
+    fields = []
+    if "paymentReminders" in body:
+        if not isinstance(body["paymentReminders"], bool):
+            return fail("Деректер қате")
+        if body["paymentReminders"] and not user.email_verified_at:
+            return fail("Еске салу хаттары үшін алдымен email-ді растаңыз")
+        user.payment_reminders = body["paymentReminders"]
+        fields.append("payment_reminders")
+    if "name" in body or not fields:
+        name = body.get("name")
+        if not isinstance(name, str) or not 2 <= len(name.strip()) <= 80:
+            return fail("Аты 2–80 таңбадан тұруы керек")
+        user.name = name.strip()
+        fields.append("name")
+    user.save(update_fields=fields)
     return JsonResponse({"user": public_user(user)})
 
 
@@ -438,9 +469,12 @@ INCOME_CATEGORIES = ("Жалақы", "Қосымша табыс", "Сыйлық"
 EXPENSE_CATEGORIES = ("Азық-түлік", "Көлік", "Тамақтану", "Тұрғын үй", "Денсаулық", "Ойын-сауық", "Білім", "Сауда", "Басқа")
 
 
-def category_matches_type(category, tx_type):
-    """The category must belong to the transaction type: an income cannot be filed under "Көлік", an expense under "Жалақы"."""
-    return category in (INCOME_CATEGORIES if tx_type == "income" else EXPENSE_CATEGORIES)
+def category_matches_type(category, tx_type, user=None, keep=None):
+    """The category must belong to the transaction type: an income cannot be filed under "Көлік", an expense under "Жалақы".
+    Besides the built-in lists, the user's own categories of that type count, and an unchanged category on an edit (`keep`) stays valid."""
+    if category in (INCOME_CATEGORIES if tx_type == "income" else EXPENSE_CATEGORIES) or (keep is not None and category == keep):
+        return True
+    return bool(user) and Category.objects.filter(user=user, name=category, type=tx_type).exists()
 
 
 def card_json(card):
@@ -563,6 +597,47 @@ def analytics_view(request):
     return JsonResponse(analytics_payload(user, months))
 
 
+CSV_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_cell(value):
+    """A spreadsheet runs a cell that starts with = + - @ as a formula; a leading apostrophe keeps it plain text."""
+    text = str(value)
+    return "'" + text if text.startswith(CSV_FORMULA_START) else text
+
+
+def export_view(request):
+    """All of the user's operations as a CSV file (UTF-8 with BOM so that Excel reads Kazakh letters)."""
+    user = current_user(request)
+    if not user:
+        return fail("Кіру қажет", 401)
+    if request.method != "GET":
+        return fail("Әдіс қолдау таппайды", 405)
+    import csv
+    import io
+    from django.http import HttpResponse
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, delimiter=";")
+    writer.writerow(["Күні", "Атауы", "Санат", "Түрі", "Сома, ₸"])
+    for item in Transaction.objects.filter(user=user).order_by("-tx_date", "-id").iterator():
+        writer.writerow([item.tx_date.isoformat(), csv_cell(item.merchant), csv_cell(item.category),
+                         "Кіріс" if item.type == "income" else "Шығыс", item.amount])
+    response = HttpResponse("\ufeff" + buffer.getvalue(), content_type="text/csv; charset=utf-8")
+    response["Content-Disposition"] = f'attachment; filename="tengerim-operations-{django_timezone.localdate().isoformat()}.csv"'
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@csrf_exempt
+def reminders_view(request):
+    """Called once a day by a scheduled job. It needs the REMINDER_TOKEN secret, so it is switched off until that is set."""
+    token = os.environ.get("REMINDER_TOKEN", "")
+    given = request.headers.get("X-Reminder-Token", "")
+    if request.method != "POST" or not token or not hmac.compare_digest(given.encode(), token.encode()):
+        return fail("Рұқсат жоқ", 403)
+    return JsonResponse({"sent": send_payment_reminders(django_timezone.localdate())})
+
+
 def insight_json(item):
     return {"id": item.id, "ruleCode": item.rule_code, "message": item.message, "basis": item.basis,
             "periodStart": item.period_start.isoformat(), "periodEnd": item.period_end.isoformat(), "createdAt": item.created_at.isoformat()}
@@ -593,9 +668,60 @@ def insights_view(request):
     return JsonResponse({"months": months, "items": items})
 
 
+def goal_json(item):
+    return {"id": item.id, "name": item.name, "targetAmount": item.target_amount, "savedAmount": item.saved_amount,
+            "deadline": item.deadline.isoformat() if item.deadline else None, "createdAt": item.created_at.isoformat()}
+
+
+def category_json(item):
+    return {"id": item.id, "name": item.name, "type": item.type}
+
+
 def cancellation_json(item):
     return {"id": item.id, "subscriptionId": item.subscription_id, "status": item.status,
             "createdAt": item.created_at.isoformat(), "updatedAt": item.updated_at.isoformat()}
+
+
+MAX_IMPORT_ROWS = 500
+
+
+def import_transactions(user, rows, now):
+    """Bulk add rows read from the user's own CSV file. Every row is checked like a manually entered operation;
+    exact repeats (same date, seller, amount and type) are skipped so that importing a file twice adds nothing."""
+    if not isinstance(rows, list) or not rows:
+        return fail("Импорт үшін жол табылмады")
+    if len(rows) > MAX_IMPORT_ROWS:
+        return fail(f"Бір реттен {MAX_IMPORT_ROWS} жолдан артық импорттауға болмайды")
+    clean_rows, invalid = [], 0
+    for row in rows:
+        if not isinstance(row, dict):
+            invalid += 1
+            continue
+        merchant, tx_type = clean(row.get("merchant")), row.get("type")
+        amount, tx_date = as_amount(row.get("amount")), as_date(row.get("txDate"))
+        if not merchant or not amount or not tx_date or tx_type not in ("income", "expense"):
+            invalid += 1
+            continue
+        category = clean(row.get("category"), 40)
+        if not category_matches_type(category, tx_type, user):
+            category = "Басқа"
+        clean_rows.append((tx_date, merchant, amount, tx_type, category))
+    if not clean_rows:
+        return JsonResponse({"imported": 0, "duplicates": 0, "invalid": invalid}, status=200)
+    first, last = min(r[0] for r in clean_rows), max(r[0] for r in clean_rows)
+    seen = {(item.tx_date, item.merchant.lower(), item.amount, item.type)
+            for item in Transaction.objects.filter(user=user, tx_date__gte=first, tx_date__lte=last)}
+    fresh, duplicates = [], 0
+    for tx_date, merchant, amount, tx_type, category in clean_rows:
+        key = (tx_date, merchant.lower(), amount, tx_type)
+        if key in seen:
+            duplicates += 1
+            continue
+        seen.add(key)
+        fresh.append(Transaction(user=user, merchant=merchant, category=category, amount=amount, type=tx_type, tx_date=tx_date, created_at=now))
+    with transaction.atomic():
+        Transaction.objects.bulk_create(fresh)
+    return JsonResponse({"imported": len(fresh), "duplicates": duplicates, "invalid": invalid}, status=201 if fresh else 200)
 
 
 @ensure_csrf_cookie
@@ -603,12 +729,22 @@ def finance_view(request):
     user = current_user(request)
     if not user:
         return fail("Кіру қажет", 401)
+    if request.method == "GET" and "transactionsOffset" in request.GET:
+        try:
+            offset = max(0, int(request.GET["transactionsOffset"]))
+        except ValueError:
+            return fail("Ығысу қате")
+        rows = Transaction.objects.filter(user=user).order_by("-tx_date", "-id")
+        return JsonResponse({"transactions": [tx_json(item) for item in rows[offset:offset + 500]], "transactionTotal": rows.count()})
     if request.method == "GET":
         return JsonResponse({"user": public_user(user),
             "transactions": [tx_json(item) for item in Transaction.objects.filter(user=user).order_by("-tx_date", "-id")[:500]],
             "subscriptions": [sub_json(item) for item in Subscription.objects.filter(user=user).order_by("-id")[:100]],
             "cards": [card_json(item) for item in Card.objects.filter(user=user).order_by("-id")[:50]],
             "ignoredSubscriptions": list(IgnoredSubscription.objects.filter(user=user).values_list("key", flat=True)),
+            "transactionTotal": Transaction.objects.filter(user=user).count(),
+            "goals": [goal_json(item) for item in Goal.objects.filter(user=user).order_by("-id")[:50]],
+            "categories": [category_json(item) for item in Category.objects.filter(user=user).order_by("name")[:50]],
             "cancellations": [cancellation_json(item) for item in CancellationRequest.objects.filter(user=user).order_by("-id")[:200]],
             "budgets": budgets_for_user(user)})
     if request.method == "DELETE":
@@ -616,8 +752,9 @@ def finance_view(request):
             item_id = int(request.GET.get("id", ""))
         except ValueError:
             return fail("Операция қате таңдалған")
-        deleted, _ = Transaction.objects.filter(id=item_id, user=user).delete()
-        return JsonResponse({"ok": True}) if deleted else fail("Операция табылмады", 404)
+        model = {"goal": Goal, "category": Category}.get(request.GET.get("kind", "transaction"), Transaction)
+        deleted, _ = model.objects.filter(id=item_id, user=user).delete()
+        return JsonResponse({"ok": True}) if deleted else fail("Жазба табылмады", 404)
     body = body_of(request)
     if body is None:
         return fail("Сұрау пішімі қате")
@@ -635,7 +772,7 @@ def finance_view(request):
             tx_type = body.get("type")
             if not merchant or not category or not amount or not tx_date or tx_type not in ("income", "expense"):
                 return fail("Операция деректерін тексеріңіз")
-            if not category_matches_type(category, tx_type):
+            if not category_matches_type(category, tx_type, user, item.category if item.type == tx_type else None):
                 return fail("Санат операция түріне сәйкес келмейді")
             card = None
             if body.get("cardId") not in (None, ""):
@@ -662,6 +799,34 @@ def finance_view(request):
             card_item.status = body["status"]
             card_item.save(update_fields=["status"])
             return JsonResponse({"item": card_json(card_item)})
+        if body.get("kind") == "goal":
+            goal = Goal.objects.filter(id=item_id, user=user).first()
+            if not goal:
+                return fail("Мақсат табылмады", 404)
+            if "deposit" in body:
+                deposit = as_amount(body.get("deposit"))
+                if not deposit:
+                    return fail("Соманы дұрыс енгізіңіз")
+                goal.saved_amount = min(goal.saved_amount + deposit, goal.target_amount)
+            else:
+                name, target = clean(body.get("name"), 60), as_amount(body.get("targetAmount"))
+                deadline = as_date(body["deadline"]) if body.get("deadline") else None
+                if not name or not target or (body.get("deadline") and not deadline):
+                    return fail("Мақсат деректерін тексеріңіз")
+                goal.name, goal.target_amount, goal.deadline = name, target, deadline
+                goal.saved_amount = min(goal.saved_amount, target)
+            goal.save()
+            return JsonResponse({"item": goal_json(goal)})
+        if body.get("kind") == "subscription":
+            item = Subscription.objects.filter(id=item_id, user=user).first()
+            if not item:
+                return fail("Жазылым табылмады", 404)
+            merchant, amount, payment = clean(body.get("merchant")), as_amount(body.get("monthlyAmount")), as_date(body.get("nextPayment"))
+            if not merchant or not amount or not payment:
+                return fail("Жазылым деректерін тексеріңіз")
+            item.merchant, item.monthly_amount, item.next_payment = merchant, amount, payment
+            item.save(update_fields=["merchant", "monthly_amount", "next_payment"])
+            return JsonResponse({"item": sub_json(item)})
         if body.get("kind") == "cancellation":
             status = body.get("status")
             item = CancellationRequest.objects.select_related("subscription").filter(id=item_id, user=user).first()
@@ -695,7 +860,7 @@ def finance_view(request):
         tx_type = body.get("type")
         if not merchant or not category or not amount or not tx_date or tx_type not in ("income", "expense"):
             return fail("Операция деректерін тексеріңіз")
-        if not category_matches_type(category, tx_type):
+        if not category_matches_type(category, tx_type, user):
             return fail("Санат операция түріне сәйкес келмейді")
         card = None
         if body.get("cardId") not in (None, ""):
@@ -716,6 +881,29 @@ def finance_view(request):
         item = Subscription.objects.create(user=user, merchant=merchant, monthly_amount=amount,
                                            next_payment=payment, status="active", created_at=now)
         return JsonResponse({"item": sub_json(item)}, status=201)
+    if kind == "goal":
+        name, target = clean(body.get("name"), 60), as_amount(body.get("targetAmount"))
+        deadline = as_date(body["deadline"]) if body.get("deadline") else None
+        if not name or not target or (body.get("deadline") and not deadline):
+            return fail("Мақсат деректерін тексеріңіз")
+        if Goal.objects.filter(user=user).count() >= 50:
+            return fail("Мақсат саны шектен асты")
+        goal = Goal.objects.create(user=user, name=name, target_amount=target, deadline=deadline, created_at=now)
+        return JsonResponse({"item": goal_json(goal)}, status=201)
+    if kind == "category":
+        raw_name, cat_type = body.get("name"), body.get("type")
+        name = " ".join(raw_name.split()) if isinstance(raw_name, str) else ""
+        if not 2 <= len(name) <= 30 or cat_type not in ("income", "expense"):
+            return fail("Санат атауы 2–30 таңбадан тұруы керек")
+        defaults = INCOME_CATEGORIES if cat_type == "income" else EXPENSE_CATEGORIES
+        if name.lower() in (item.lower() for item in defaults) or name.lower() in (existing.lower() for existing in Category.objects.filter(user=user, type=cat_type).values_list("name", flat=True)):
+            return fail("Мұндай санат бұрыннан бар")
+        if Category.objects.filter(user=user).count() >= 20:
+            return fail("Жеке санат саны шектен асты (20)")
+        item = Category.objects.create(user=user, name=name, type=cat_type, created_at=now)
+        return JsonResponse({"item": category_json(item)}, status=201)
+    if kind == "import_transactions":
+        return import_transactions(user, body.get("rows"), now)
     if kind in ("ignore_subscription", "unignore_subscription"):
         key = clean(body.get("key"), 80).lower()
         if not key:

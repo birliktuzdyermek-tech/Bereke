@@ -13,7 +13,7 @@ function clientIp(request: Request) {
   return forwarded ? forwarded.split(",")[0].trim() : "";
 }
 
-export async function djangoProxy(request: Request, resource: "auth" | "profile" | "finance" | "analytics" | "insights" | "budgets" | "password-reset" | "password-reset/confirm" | "email-verification") {
+export async function djangoProxy(request: Request, resource: "auth" | "profile" | "finance" | "analytics" | "insights" | "export" | "budgets" | "password-reset" | "password-reset/confirm" | "email-verification") {
   const url = new URL(`/api/${resource}${new URL(request.url).search}`, backend);
   const headers = new Headers();
   for (const name of ["content-type", "cookie", "origin", "x-csrftoken"]) {
@@ -43,7 +43,7 @@ export async function djangoProxy(request: Request, resource: "auth" | "profile"
         : Response.json({ error: "Әрекет орындалмады" }, { status: upstream.status, headers: { "cache-control": "no-store" } });
     }
     const responseHeaders = new Headers();
-    for (const name of ["content-type", "cache-control"]) {
+    for (const name of ["content-type", "cache-control", "content-disposition"]) {
       const value = upstream.headers.get(name);
       if (value) responseHeaders.set(name, value);
     }
