@@ -395,12 +395,29 @@ def email_verification_view(request):
     return JsonResponse({"ok": True})
 
 
+def delete_account(request, user):
+    """Deletes the account and every record of it after the password is confirmed."""
+    body = body_of(request)
+    password = body.get("password") if body else None
+    if rate_limited("delete-account", user.id, 5, 15 * 60):
+        return fail("Тым көп әрекет. Біраздан кейін қайталаңыз.", 429)
+    if not isinstance(password, str) or not (check_password(password, user.password_hash) or check_legacy_password(password, user.password_hash)):
+        return fail("Құпиясөз қате", 403)
+    with transaction.atomic():
+        user.delete()  # transactions, cards, budgets, subscriptions, requests, tips and sessions go with it
+    response = JsonResponse({"ok": True})
+    response.delete_cookie(SESSION_COOKIE, path="/", samesite="Lax")
+    return response
+
+
 def profile_view(request):
-    if request.method != "PATCH":
+    if request.method not in ("PATCH", "DELETE"):
         return fail("Белгісіз әрекет", 405)
     user = current_user(request)
     if not user:
         return fail("Кіру қажет", 401)
+    if request.method == "DELETE":
+        return delete_account(request, user)
     body = body_of(request)
     name = body.get("name") if body else None
     if not isinstance(name, str) or not 2 <= len(name.strip()) <= 80:
@@ -563,6 +580,37 @@ def analytics_view(request):
     return JsonResponse(analytics_payload(user, months))
 
 
+CSV_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_cell(value):
+    """A spreadsheet runs a cell that starts with = + - @ as a formula; a leading apostrophe keeps it plain text."""
+    text = str(value)
+    return "'" + text if text.startswith(CSV_FORMULA_START) else text
+
+
+def export_view(request):
+    """All of the user's operations as a CSV file (UTF-8 with BOM so that Excel reads Kazakh letters)."""
+    user = current_user(request)
+    if not user:
+        return fail("Кіру қажет", 401)
+    if request.method != "GET":
+        return fail("Әдіс қолдау таппайды", 405)
+    import csv
+    import io
+    from django.http import HttpResponse
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, delimiter=";")
+    writer.writerow(["Күні", "Атауы", "Санат", "Түрі", "Сома, ₸"])
+    for item in Transaction.objects.filter(user=user).order_by("-tx_date", "-id").iterator():
+        writer.writerow([item.tx_date.isoformat(), csv_cell(item.merchant), csv_cell(item.category),
+                         "Кіріс" if item.type == "income" else "Шығыс", item.amount])
+    response = HttpResponse("\ufeff" + buffer.getvalue(), content_type="text/csv; charset=utf-8")
+    response["Content-Disposition"] = f'attachment; filename="tengerim-operations-{django_timezone.localdate().isoformat()}.csv"'
+    response["Cache-Control"] = "no-store"
+    return response
+
+
 def insight_json(item):
     return {"id": item.id, "ruleCode": item.rule_code, "message": item.message, "basis": item.basis,
             "periodStart": item.period_start.isoformat(), "periodEnd": item.period_end.isoformat(), "createdAt": item.created_at.isoformat()}
@@ -704,6 +752,16 @@ def finance_view(request):
             card_item.status = body["status"]
             card_item.save(update_fields=["status"])
             return JsonResponse({"item": card_json(card_item)})
+        if body.get("kind") == "subscription":
+            item = Subscription.objects.filter(id=item_id, user=user).first()
+            if not item:
+                return fail("Жазылым табылмады", 404)
+            merchant, amount, payment = clean(body.get("merchant")), as_amount(body.get("monthlyAmount")), as_date(body.get("nextPayment"))
+            if not merchant or not amount or not payment:
+                return fail("Жазылым деректерін тексеріңіз")
+            item.merchant, item.monthly_amount, item.next_payment = merchant, amount, payment
+            item.save(update_fields=["merchant", "monthly_amount", "next_payment"])
+            return JsonResponse({"item": sub_json(item)})
         if body.get("kind") == "cancellation":
             status = body.get("status")
             item = CancellationRequest.objects.select_related("subscription").filter(id=item_id, user=user).first()

@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.urls import path
 from django.http import JsonResponse
 from django.contrib import admin
@@ -8,12 +9,12 @@ def api_index(request):
     return JsonResponse({
         "status": "ok",
         "message": "Теңгерім Django API жұмыс істеп тұр",
-        "endpoints": ["/api/auth", "/api/profile", "/api/finance", "/api/analytics", "/api/insights", "/api/budgets"],
+        "endpoints": ["/api/auth", "/api/profile", "/api/finance", "/api/analytics", "/api/insights", "/api/export", "/api/budgets"],
     })
 
 
 urlpatterns = [
-    path("admin/", admin.site.urls),
+    path(settings.ADMIN_PATH, admin.site.urls),
     path("", api_index),
     path("api/auth", views.auth_view),
     path("api/password-reset", views.password_reset_view),
@@ -23,5 +24,6 @@ urlpatterns = [
     path("api/finance", views.finance_view),
     path("api/analytics", views.analytics_view),
     path("api/insights", views.insights_view),
+    path("api/export", views.export_view),
     path("api/budgets", views.budgets_view),
 ]

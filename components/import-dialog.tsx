@@ -19,12 +19,15 @@ export function ImportDialog({ open, busy, onClose, onImport }: Props) {
   const reset = () => { setResult(null); setFileName(""); setMessage(""); };
 
   const pick = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const input = event.target;
+    const file = input.files?.[0];
     setMessage("");
     if (!file) return;
-    if (file.size > MAX_BYTES) { setResult({ rows: [], skipped: [], error: "Файл тым үлкен (1 МБ-тан аспауы керек)." }); setFileName(file.name); return; }
+    if (file.size > MAX_BYTES) { setResult({ rows: [], skipped: [], error: "Файл тым үлкен (1 МБ-тан аспауы керек)." }); setFileName(file.name); input.value = ""; return; }
     setFileName(file.name);
-    setResult(parseCsvImport(await file.text()));
+    const text = await file.text();
+    input.value = ""; // choosing the same file again must still trigger a change
+    setResult(parseCsvImport(text));
   };
 
   const rows = result?.rows.slice(0, MAX_ROWS) ?? [];

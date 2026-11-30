@@ -926,3 +926,79 @@ class ImportTransactionsTests(TestCase):
         self.assertEqual(self.run_import(self.client, too_many).status_code, 400)
         self.assertEqual(Transaction.objects.count(), 0)
         self.assertEqual(self.run_import(Client(), [self.row()]).status_code, 401)
+
+
+class AccountDataTests(TestCase):
+    """Subscription editing, CSV export and account deletion."""
+    def setUp(self):
+        cache.clear()
+        self.client, self.user = login_client("data@example.com", "+77001230071")
+        self.other, self.other_user = login_client("data2@example.com", "+77001230072")
+        self.sub = Subscription.objects.create(user=self.user, merchant="Netflix", monthly_amount=3990,
+                                               next_payment=timezone.localdate(), status="active", created_at=timezone.now())
+
+    def patch(self, client, body):
+        return client.patch("/api/finance", data=json.dumps(body), content_type="application/json")
+
+    def test_subscription_can_be_edited_by_the_owner_only(self):
+        edit = {"kind": "subscription", "id": self.sub.id, "merchant": "Netflix Premium", "monthlyAmount": 4990, "nextPayment": "2026-12-20"}
+        self.assertEqual(self.patch(self.other, edit).status_code, 404)
+        response = self.patch(self.client, edit)
+        self.assertEqual((response.status_code, response.json()["item"]["monthlyAmount"], response.json()["item"]["nextPayment"]), (200, 4990, "2026-12-20"))
+        self.sub.refresh_from_db()
+        self.assertEqual((self.sub.merchant, self.sub.monthly_amount, self.sub.status), ("Netflix Premium", 4990, "active"))
+        for bad in ({"monthlyAmount": 0}, {"monthlyAmount": -5}, {"nextPayment": "2026-02-30"}, {"merchant": " "}):
+            self.assertEqual(self.patch(self.client, {**edit, **bad}).status_code, 400, bad)
+        self.sub.refresh_from_db()
+        self.assertEqual(self.sub.monthly_amount, 4990)
+
+    def test_export_contains_only_own_rows_and_protects_formulas(self):
+        today = timezone.localdate()
+        Transaction.objects.create(user=self.user, merchant="=HYPERLINK(\"http://evil\")", category="Басқа", amount=500, type="expense", tx_date=today, created_at=timezone.now())
+        Transaction.objects.create(user=self.user, merchant="Жалақы", category="Жалақы", amount=450000, type="income", tx_date=today, created_at=timezone.now())
+        Transaction.objects.create(user=self.other_user, merchant="SECRET", category="Басқа", amount=1, type="expense", tx_date=today, created_at=timezone.now())
+        response = self.client.get("/api/export")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response["Content-Type"].startswith("text/csv"))
+        self.assertIn("attachment", response["Content-Disposition"])
+        text = response.content.decode("utf-8")
+        self.assertTrue(text.startswith("\ufeff"))
+        self.assertIn("Жалақы", text)
+        self.assertNotIn("SECRET", text)
+        self.assertIn("'=HYPERLINK", text)
+        self.assertEqual(Client().get("/api/export").status_code, 401)
+
+    def delete_account(self, client, password):
+        return client.delete("/api/profile", data=json.dumps({"password": password}), content_type="application/json")
+
+    def test_account_deletion_needs_the_right_password_and_removes_everything(self):
+        Transaction.objects.create(user=self.user, merchant="x", category="Басқа", amount=1, type="expense", tx_date=timezone.localdate(), created_at=timezone.now())
+        self.assertEqual(self.delete_account(self.client, "wrong-password").status_code, 403)
+        self.assertEqual(self.delete_account(self.client, "").status_code, 403)
+        self.assertTrue(Account.objects.filter(id=self.user.id).exists())
+        response = self.delete_account(self.client, "secure-password-123")
+        self.assertEqual((response.status_code, response.json()), (200, {"ok": True}))
+        self.assertFalse(Account.objects.filter(id=self.user.id).exists())
+        self.assertEqual(Transaction.objects.filter(user_id=self.user.id).count() + Subscription.objects.filter(user_id=self.user.id).count(), 0)
+        self.assertEqual(self.client.get("/api/finance").status_code, 401)
+        self.assertTrue(Account.objects.filter(id=self.other_user.id).exists())  # nobody else is touched
+
+    def test_account_deletion_requires_login_and_is_rate_limited(self):
+        self.assertEqual(Client().delete("/api/profile", data="{}", content_type="application/json").status_code, 401)
+        codes = [self.delete_account(self.client, "nope").status_code for _ in range(7)]
+        self.assertEqual(codes[:5], [403] * 5)
+        self.assertEqual(codes[5:], [429, 429])
+
+
+class AdminPathTests(TestCase):
+    def test_path_is_sanitised_and_defaults_to_admin(self):
+        from config.admin_path import admin_path
+        self.assertEqual(admin_path(None), "admin/")
+        self.assertEqual(admin_path(""), "admin/")
+        self.assertEqual(admin_path("/panel-7x9/"), "panel-7x9/")
+        self.assertEqual(admin_path("a/b"), "a/b/")
+        for bad in ("../x", "a b", "панель", "a//b", "x" * 61, "a?b"):
+            self.assertEqual(admin_path(bad), "admin/", bad)
+
+    def test_default_admin_still_works(self):
+        self.assertEqual(self.client.get("/admin/login/").status_code, 200)
