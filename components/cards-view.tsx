@@ -25,6 +25,10 @@ const BANKS: [RegExp, string][] = [
   [/bereke|береке/i, "linear-gradient(135deg,#1E6B4A,#2C8A62)"],
 ];
 const gradientFor = (card: Card) => BANKS.find(([pattern]) => pattern.test(card.bankName))?.[1] ?? GRADIENTS[card.id % GRADIENTS.length];
+/** Contactless-payment waves, drawn inline so no extra icon package is needed. */
+function Contactless() {
+  return <svg className="bc-contactless" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M7 8.5a5 5 0 0 1 0 7"/><path d="M10.5 6a9 9 0 0 1 0 12"/><path d="M14 3.5a13 13 0 0 1 0 17"/></svg>;
+}
 const initials = (name: string) => name.trim().slice(0, 1).toUpperCase();
 
 export function CardsView({ cards, transactions, onAdd, onToggle, busy = false }: { cards: Card[]; transactions: Tx[]; onAdd: () => void; onToggle?: (card: Card) => void; busy?: boolean }) {
@@ -50,10 +54,13 @@ export function CardsView({ cards, transactions, onAdd, onToggle, busy = false }
         </div>
         <div className="panel card-detail">
           <div className="card-top">
-            <div className={selected.status === "inactive" ? "bank-card is-inactive" : "bank-card"} style={{ background: gradientFor(selected) }}>
-              <div><BrandLogo compact light /><CreditCard size={24}/></div>
-              <strong>{selected.bankName}</strong>
-              <small>•••• &nbsp; •••• &nbsp; •••• &nbsp; {selected.last4}</small>
+            <div className={selected.status === "inactive" ? "bank-card is-inactive" : "bank-card"} style={{ background: gradientFor(selected) }} role="img" aria-label={`${selected.bankName}, карта •••• ${selected.last4}${selected.status === "inactive" ? ", белсенді емес" : ""}`}>
+              <div className="bc-top"><strong className="bc-bank">{selected.bankName}</strong>{selected.status === "inactive" && <em className="bc-flag">белсенді емес</em>}<Contactless/></div>
+              <span className="bc-chip" aria-hidden="true"/>
+              <div className="bc-bottom">
+                <span className="bc-number">•••• •••• •••• {selected.last4}</span>
+                <span className="bc-meta"><BrandLogo compact light /></span>
+              </div>
             </div>
             <div className="card-facts">
               <span className="ov-label">Осы айда жұмсалды</span>
