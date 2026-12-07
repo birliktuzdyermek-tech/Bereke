@@ -205,3 +205,22 @@ html[data-theme="dark"] .goals-summary strong{color:#7FD1A4}html[data-theme="dar
 .check-row{display:flex;align-items:center;gap:10px;font-size:.86rem;font-weight:600}.check-row input{width:18px;height:18px;accent-color:#1E6B4A}
 .custom-cats{list-style:none;margin:0;padding:0;display:grid;gap:6px}.custom-cats li{display:flex;align-items:center;gap:10px;font-size:.84rem}.custom-cats li small{color:#5E6862}.custom-cats li .row-action{margin-left:auto}
 html[data-theme="dark"] .cat-new input{background:#23373b;border-color:#426164;color:#e8f3ee}html[data-theme="dark"] .tpl-chips button{background:#23373b;border-color:#355055;color:#e8f3ee}html[data-theme="dark"] .tpl-chips span,html[data-theme="dark"] .custom-cats li small{color:#a7c0ba}html[data-theme="dark"] .cat-chip-add{color:#6FCB98}
+
+/* Warm accent layer (light theme): softer paper-like surfaces and an amber accent for spending.
+   Green stays the brand colour for income, primary actions and the active navigation. */
+html:not([data-theme="dark"]){--warm:#D9692A;--warm-soft:#FFF1E4;--warm-line:#EADFCF}
+html:not([data-theme="dark"]) body{background:#F6F2EA}
+html:not([data-theme="dark"]) .sidebar{background:#FBF8F2;border-right-color:var(--warm-line)}
+html:not([data-theme="dark"]) .topbar{border-bottom-color:var(--warm-line)}
+html:not([data-theme="dark"]) .nav-item:hover{background:#F1EBDF}
+html:not([data-theme="dark"]) .privacy-note,html:not([data-theme="dark"]) .side-user{border-color:var(--warm-line)}
+html:not([data-theme="dark"]) .panel{border-color:var(--warm-line)}
+html:not([data-theme="dark"]) .type-switch{background:#F3EDE1}
+html:not([data-theme="dark"]) .type-switch[data-type="expense"] .chosen{background:var(--warm);color:#fff}
+html:not([data-theme="dark"]) .entry-form:has(.type-switch[data-type="expense"]) .amount-box input:focus{border-color:var(--warm)}
+html:not([data-theme="dark"]) .tpl-chips button{background:#FBF8F2;border-color:var(--warm-line)}
+html:not([data-theme="dark"]) .tpl-chips button:hover{border-color:var(--warm);background:var(--warm-soft)}
+html:not([data-theme="dark"]) .demo-banner{background:var(--warm-soft);color:#8A4519}
+html:not([data-theme="dark"]) .budget-progress{background:#F3EDE1}
+html:not([data-theme="dark"]) .budget-progress span.warn{background:var(--warm)}
+html:not([data-theme="dark"]) .bottom-nav>.bn-plus{background:var(--warm);box-shadow:0 8px 20px rgba(217,105,42,.38)}
