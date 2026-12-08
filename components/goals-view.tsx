@@ -53,7 +53,7 @@ export function GoalsView({ goals, busy, onCreate, onDeposit, onDelete }: Props)
     <div className="cards-intro"><PiggyBank size={21}/><p>Мақсат — жинақ бойынша жеке белгі. «Қосу» батырмасы тек есепке алады: ақша ешқайда аударылмайды және банкке қосылу жоқ.</p></div>
     <div className="panel goals-summary"><div><span>Жиналды</span><strong>{money(saved)}</strong></div><div><span>Барлық мақсат</span><strong>{money(total)}</strong></div><button className="primary-button" onClick={() => { setOpen(true); setError(""); }}><Plus size={18}/> Мақсат қосу</button></div>
     {open && <form className="panel goal-form" onSubmit={create}>
-      <label>Атауы<input required maxLength={60} placeholder="Мысалы, ноутбук" value={name} onChange={event => setName(event.target.value)}/></label>
+      <label>Атауы<input required maxLength={60} value={name} onChange={event => setName(event.target.value)}/></label>
       <label>Мақсатты сома, ₸<input required type="number" min="1" max="1000000000" step="1" value={target} onChange={event => setTarget(event.target.value)}/></label>
       <label>Мерзімі (міндетті емес)<input type="date" min={today()} value={deadline} onChange={event => setDeadline(event.target.value)}/></label>
       <div className="goal-form-actions"><button className="primary-button" type="submit" disabled={busy}>{busy ? "Сақталуда…" : "Сақтау"}</button><button className="auth-text-button" type="button" onClick={() => setOpen(false)}>Бас тарту</button></div>
